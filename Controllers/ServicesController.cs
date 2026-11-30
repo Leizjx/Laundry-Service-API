@@ -3,11 +3,13 @@ using LaundryServiceAPI.DTOs;
 using LaundryServiceAPI.Models;
 using Microsoft.AspNetCore.Mvc;
 using System.Linq;
+using Microsoft.AspNetCore.Authorization;
 
 namespace LaundryServiceAPI.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize(Roles = UserRoles.Admin)]
     public class ServicesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -19,6 +21,7 @@ namespace LaundryServiceAPI.Controllers
 
         // GET: Lấy danh sách bảng giá dịch vụ
         [HttpGet]
+        [AllowAnonymous]
         public IActionResult GetServices()
         {
             return Ok(_context.ServiceItems.ToList());

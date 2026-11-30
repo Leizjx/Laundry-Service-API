@@ -27,6 +27,8 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.EntityFrameworkCore;
+using LaundryServiceAPI.Middleware;
+using Serilog;
 
 int checks = 0;
 void Check(bool condition, string message)
@@ -50,6 +52,45 @@ foreach (var field in new[] { "Id", "fullname", "EMAIL", "Phone", "Username", "C
     Check(Valid(new() { SortBy = field }), "Allow supported sort fields regardless of case");
 Check(Valid(new() { Role = "admin" }), "Role filter accepts case-insensitive supported roles");
 Check(!Valid(new() { Role = "Unknown" }), "Role filter rejects unsupported role");
+
+var logSink = new AuditLogSink();
+using (var requestLogger = new LoggerConfiguration().WriteTo.Sink(logSink).CreateLogger())
+using (var errorHost = await new HostBuilder().ConfigureWebHost(webHost => webHost.UseTestServer()
+    .ConfigureServices(services => services.AddSerilog(requestLogger, dispose: false))
+    .Configure(app =>
+    {
+        app.UseRequestLogging();
+        app.UseExceptionHandling();
+        app.Run(context => context.Request.Path == "/exception"
+            ? throw new InvalidOperationException("private-exception-detail")
+            : context.Response.WriteAsJsonAsync(new { message = "ok" }));
+    })).StartAsync())
+using (var errorClient = errorHost.GetTestClient())
+{
+    var failure = await errorClient.GetAsync("/exception?password=do-not-log-query");
+    var failureText = await failure.Content.ReadAsStringAsync();
+    var failureJson = JsonSerializer.Deserialize<JsonElement>(failureText);
+    Check(failure.StatusCode == HttpStatusCode.InternalServerError
+        && failureJson.GetProperty("message").GetString() == "Đã xảy ra lỗi hệ thống. Vui lòng thử lại sau."
+        && !string.IsNullOrEmpty(failureJson.GetProperty("traceId").GetString()),
+        "Unhandled exceptions return JSON 500 with a trace ID");
+    Check(!failureText.Contains("private-exception-detail") && !failureText.Contains("InvalidOperationException"),
+        "Error responses do not expose exception internals");
+    Check((await errorClient.GetAsync("/ok")).StatusCode == HttpStatusCode.OK,
+        "Exception middleware preserves successful responses");
+    // TestServer can deliver the body before the outer logging middleware completes.
+    for (var attempt = 0; attempt < 50
+        && logSink.Events.Count(item => item.Properties.ContainsKey("RequestMethod")) < 2; attempt++)
+        await Task.Delay(20);
+    var requestEvents = logSink.Events.Where(item => item.Properties.ContainsKey("RequestMethod")).ToList();
+    Check(requestEvents.Count == 2 && requestEvents.Any(item => item.Properties["StatusCode"].ToString() == "500")
+        && requestEvents.Any(item => item.Properties["StatusCode"].ToString() == "200"),
+        "Request logging records successful and failed HTTP status codes");
+    Check(requestEvents.All(item => !item.RenderMessage().Contains("do-not-log-query")),
+        "Request log messages omit query string values");
+    Check(logSink.Events.Any(item => item.Exception is InvalidOperationException
+        && item.Properties.ContainsKey("TraceId")), "Exceptions are logged with a trace ID");
+}
 
 var user = new User { Id = 1, Username = "nguyen.an", FullName = "Nguyen Van An", Email = "an@example.com",
     Phone = "0912345678", PasswordHash = Encoding.UTF8.GetBytes("must-never-be-returned") };
@@ -102,12 +143,13 @@ Check((await controller.GetById(1)).Result is OkObjectResult { Value: UserRespon
     "Get existing user returns DTO");
 Check((await controller.GetById(999)).Result is NotFoundObjectResult, "Get missing user returns 404");
 
-var request = new UserRegisterDto { Username = "Binh.User", FullName = "Tran Van Binh", Email = "binh@example.com",
+var request = new UserRegisterDto { Username = "Binh.User", Email = "binh@example.com",
     Phone = "0987654321", Password = "StrongPass123!" };
 var registered = await service.RegisterAsync(request);
 Check(registered.IsSuccess && registered.Data?.Id == 2, "Register returns saved user ID");
 Check(registered.Data?.Role == UserRoles.Customer, "Registration always grants Customer role");
 var savedUser = repository.Users.Single(item => item.Id == 2);
+Check(savedUser.FullName == "binh.user", "Registration uses normalized username as default full name");
 Check(Validator.TryValidateObject(savedUser, new ValidationContext(savedUser), new List<ValidationResult>(), true),
     "User validation accepts a binary password hash");
 Check(!JsonSerializer.Serialize(savedUser).Contains("PasswordHash", StringComparison.OrdinalIgnoreCase),
@@ -129,14 +171,14 @@ Check(!savedUser.PasswordHash.SequenceEqual(Encoding.UTF8.GetBytes(request.Passw
 Check(repository.SaveCalls == 1, "Register saves exactly once");
 Check((await controller.Register(request)).Result is BadRequestObjectResult,
     "Duplicate email and phone returns 400");
-var emailConflict = await service.RegisterAsync(new UserRegisterDto { Username = "email.conflict", FullName = request.FullName,
+var emailConflict = await service.RegisterAsync(new UserRegisterDto { Username = "email.conflict",
     Email = request.Email, Phone = "0900000000", Password = request.Password });
 Check(!emailConflict.IsSuccess && emailConflict.Data is null, "Reject duplicate email alone");
-var phoneConflict = await service.RegisterAsync(new UserRegisterDto { Username = "phone.conflict", FullName = request.FullName,
+var phoneConflict = await service.RegisterAsync(new UserRegisterDto { Username = "phone.conflict",
     Email = "different@example.com", Phone = request.Phone, Password = request.Password });
 Check(!phoneConflict.IsSuccess && phoneConflict.Data is null, "Reject duplicate phone alone");
 var usernameConflict = await service.RegisterAsync(new UserRegisterDto { Username = "BINH.USER",
-    FullName = request.FullName, Email = "unique@example.com", Phone = "0900000001", Password = request.Password });
+    Email = "unique@example.com", Phone = "0900000001", Password = request.Password });
 Check(!usernameConflict.IsSuccess && usernameConflict.Data is null,
     "Reject duplicate username regardless of case");
 Check(repository.Users.Count == 2 && repository.SaveCalls == 1,
@@ -209,6 +251,11 @@ using var host = await new HostBuilder().ConfigureWebHost(webHost => webHost.Use
         app.UseEndpoints(endpoints => endpoints.MapControllers());
     })).StartAsync();
 using var client = host.GetTestClient();
+var anonymousError = await client.GetAsync("/api/Users");
+Check((await anonymousError.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString()
+    == "Bạn chưa đăng nhập. Vui lòng đăng nhập và nhập token vào Authorize."
+    && anonymousError.Headers.WwwAuthenticate.Any(value => value.Scheme == "Bearer"),
+    "401 includes a useful JSON message and Bearer challenge");
 Check((await client.GetAsync("/api/Users")).StatusCode == HttpStatusCode.Unauthorized,
     "Anonymous list request requires authentication");
 Check((await client.GetAsync("/api/Users/11")).StatusCode == HttpStatusCode.Unauthorized,
@@ -262,6 +309,9 @@ Check(!decoded.Payload.ContainsKey("password") && !decoded.Payload.ContainsKey("
     "JWT does not contain password data");
 
 client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", customerToken);
+var forbiddenError = await client.GetAsync("/api/Users");
+Check((await forbiddenError.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString()
+    == "Bạn không có quyền thực hiện thao tác này.", "403 explains insufficient permission");
 Check((await client.GetAsync("/api/Users")).StatusCode == HttpStatusCode.Forbidden,
     "Customer cannot list all users");
 Check((await client.GetAsync("/api/Users/11")).StatusCode == HttpStatusCode.OK,
@@ -339,6 +389,12 @@ foreach (var invalidToken in new[]
     client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", invalidToken);
     Check((await client.GetAsync("/api/Users")).StatusCode == HttpStatusCode.Unauthorized,
         "Reject malformed, expired, wrongly signed, wrong-issuer/audience/algorithm tokens");
+    var tokenError = await client.GetAsync("/api/Users");
+    var tokenMessage = (await tokenError.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString();
+    Check(tokenMessage == (invalidToken == "not-a-jwt" || new JwtSecurityTokenHandler().ReadJwtToken(invalidToken).ValidTo > DateTime.UtcNow
+        ? "Token không hợp lệ. Vui lòng đăng nhập lại và nhập token vào Authorize."
+        : "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."),
+        "Invalid and expired tokens receive appropriate JSON messages");
 }
 
 client.DefaultRequestHeaders.Authorization = null;
@@ -350,17 +406,18 @@ Check((await client.PostAsJsonAsync("/api/Users/register", new { username = "12i
     .StatusCode == HttpStatusCode.BadRequest, "Registration validates Username format");
 var registration = await client.PostAsJsonAsync("/api/Users/register", new
 {
-    username = "new.customer", fullName = "New Customer", email = "new@example.com", phone = "0900000012",
+    username = "new.customer", email = "new@example.com", phone = "0900000012",
     password = "TestPassword123!", role = "Admin"
 });
 Check(registration.StatusCode == HttpStatusCode.Created && registration.Headers.Location is not null,
     "Anonymous registration returns 201 and Location");
 var registeredDto = await registration.Content.ReadFromJsonAsync<UserResponseDto>();
+Check(registeredDto?.FullName == "new.customer", "HTTP registration succeeds without fullName");
 Check(registration.Headers.Location!.OriginalString.EndsWith($"/api/Users/{registeredDto!.Id}"),
     "CreatedAtAction points to the renamed GetById action");
 Check((await client.PostAsJsonAsync("/api/Users/register", new
 {
-    username = "new.customer", fullName = "New Customer", email = "new@example.com", phone = "0900000012",
+    username = "new.customer", email = "new@example.com", phone = "0900000012",
     password = "TestPassword123!"
 })).StatusCode == HttpStatusCode.BadRequest, "Duplicate registration returns HTTP 400");
 Check(registeredDto?.Role == UserRoles.Customer, "Public registration cannot grant Admin via extra JSON fields");
@@ -382,7 +439,9 @@ using var developmentProvider = developmentServices.BuildServiceProvider();
 Check(Encoding.UTF8.GetByteCount(developmentProvider.GetRequiredService<IOptions<JwtOptions>>().Value.Key) >= 32,
     "Development generates a sufficiently long signing key");
 
-if (args.Contains("--database"))
+Console.WriteLine($"PASS: {checks} checks without a live database.");
+
+if (args.Contains("--database") || args.Contains("--database-preview"))
 {
     var databaseConfiguration = new ConfigurationBuilder()
         .AddJsonFile(Path.GetFullPath("appsettings.json")).AddEnvironmentVariables().Build();
@@ -392,12 +451,21 @@ if (args.Contains("--database"))
     await using var transaction = await database.Database.BeginTransactionAsync();
     try
     {
+        if (args.Contains("--database-preview"))
+        {
+            // The script opens/commits an inner transaction. This outer transaction
+            // still rolls back its schema changes, backup column and migration record.
+            var conversion = await File.ReadAllTextAsync("Scripts/ConvertPasswordHashToBytes.sql");
+            conversion = System.Text.RegularExpressions.Regex.Replace(conversion, @"(?m)^GO\s*$", "");
+            await database.Database.ExecuteSqlRawAsync(conversion);
+            Console.WriteLine("Preview: password hash conversion is temporary and will be rolled back.");
+        }
         var databaseRepository = new UserRepository(database);
         var databaseService = new UserService(databaseRepository, hasher);
         var databaseAuthRepository = new AuthRepository(database);
         var databaseAuth = new AuthService(databaseAuthRepository, hasher, Options.Create(jwt), TimeProvider.System);
         var marker = Guid.NewGuid().ToString("N");
-        var databaseRequest = new UserRegisterDto { Username = "codex_" + marker, FullName = "Codex Auth " + marker,
+        var databaseRequest = new UserRegisterDto { Username = "codex_" + marker,
             Email = "codex-auth-" + marker + "@example.test",
             Phone = "09" + RandomNumberGenerator.GetInt32(10000000, 100000000),
             Password = "DatabaseTest123!" };
@@ -497,6 +565,136 @@ if (args.Contains("--database"))
         {
             Username = "RENAMED_" + marker, Password = databaseRequest.Password
         }) is not null, "SQL Server renamed user can still log in with original password");
+        using var databaseHost = await new HostBuilder().ConfigureWebHost(webHost => webHost.UseTestServer()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(database);
+                services.AddScoped<IUserRepository, UserRepository>();
+                services.AddScoped<IAuthRepository, AuthRepository>();
+                services.AddScoped<IUserService, UserService>();
+                services.AddScoped<IAuthService, AuthService>();
+                services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
+                services.AddJwtAuthentication(configuration, isDevelopment: false);
+                services.AddControllers().AddApplicationPart(typeof(UsersController).Assembly);
+            })
+            .Configure(app =>
+            {
+                app.UseRouting();
+                app.UseAuthentication();
+                app.UseAuthorization();
+                app.UseEndpoints(endpoints => endpoints.MapControllers());
+            })).StartAsync();
+        using var databaseClient = databaseHost.GetTestClient();
+        var httpLogin = await databaseClient.PostAsJsonAsync("/api/Users/login", new
+        {
+            username = "Renamed_" + marker, password = databaseRequest.Password
+        });
+        Check(httpLogin.StatusCode == HttpStatusCode.OK, "SQL Server HTTP login succeeds");
+        var httpToken = (await httpLogin.Content.ReadFromJsonAsync<LoginResponseDto>())!.Token;
+        databaseClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", httpToken);
+        Check((await databaseClient.GetAsync($"/api/Users/{storedAccount.Id}")).StatusCode == HttpStatusCode.OK,
+            "SQL Server login token authenticates own-account HTTP request");
+        Check((await databaseClient.GetAsync("/api/Users")).StatusCode == HttpStatusCode.Forbidden,
+            "SQL Server Customer token cannot list all users");
+
+        var serviceRequest = new ServiceItemDto { Name = marker, Price = 15000, Unit = "kg" };
+        var sqlAdminToken = (await databaseAuth.LoginAsync(new UserLoginDto
+        {
+            Username = secondAccount.Username, Password = databaseRequest.Password
+        }))!.Token;
+        databaseClient.DefaultRequestHeaders.Authorization = null;
+        Check((await databaseClient.GetAsync("/api/Services")).StatusCode == HttpStatusCode.OK,
+            "Anonymous visitors can view service prices");
+        foreach (var credential in new string?[] { null, httpToken })
+        {
+            databaseClient.DefaultRequestHeaders.Authorization = credential == null ? null
+                : new AuthenticationHeaderValue("Bearer", credential);
+            var expected = credential == null ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
+            Check((await databaseClient.PostAsJsonAsync("/api/Services", serviceRequest)).StatusCode == expected,
+                "Only Admin can create services");
+            Check((await databaseClient.PutAsJsonAsync("/api/Services/2147483647", serviceRequest)).StatusCode == expected,
+                "Only Admin can update services");
+            Check((await databaseClient.DeleteAsync("/api/Services/2147483647")).StatusCode == expected,
+                "Only Admin can delete services");
+        }
+        databaseClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", sqlAdminToken);
+        var createdService = await databaseClient.PostAsJsonAsync("/api/Services", serviceRequest);
+        Check(createdService.StatusCode == HttpStatusCode.OK, "HTTP creates service in SQL Server");
+        var serviceId = (await createdService.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("serviceId").GetInt32();
+        serviceRequest.Price = 20000;
+        Check((await databaseClient.PutAsJsonAsync($"/api/Services/{serviceId}", serviceRequest)).StatusCode == HttpStatusCode.OK
+            && (await database.ServiceItems.FindAsync(serviceId))!.Price == 20000, "HTTP updates persisted service");
+        Check((await databaseClient.GetAsync("/api/Services")).StatusCode == HttpStatusCode.OK,
+            "HTTP lists services from SQL Server");
+        Check((await databaseClient.PostAsJsonAsync("/api/Services", new { name = "", price = -1, unit = "" }))
+            .StatusCode == HttpStatusCode.BadRequest, "HTTP rejects invalid service input");
+
+        var orderRequest = new OrderDto { UserId = storedAccount.Id, PickupAddress = "Audit address", TotalAmount = 30000 };
+        databaseClient.DefaultRequestHeaders.Authorization = null;
+        Check((await databaseClient.GetAsync("/api/Orders")).StatusCode == HttpStatusCode.Unauthorized,
+            "Anonymous visitors cannot list orders");
+        Check((await databaseClient.PostAsJsonAsync("/api/Orders", orderRequest)).StatusCode == HttpStatusCode.Unauthorized,
+            "Anonymous visitors cannot create orders");
+        Check((await databaseClient.PutAsJsonAsync("/api/Orders/2147483647", orderRequest)).StatusCode == HttpStatusCode.Unauthorized,
+            "Anonymous visitors cannot update orders");
+        Check((await databaseClient.DeleteAsync("/api/Orders/2147483647")).StatusCode == HttpStatusCode.Unauthorized,
+            "Anonymous visitors cannot delete orders");
+        databaseClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", httpToken);
+        var createdOrder = await databaseClient.PostAsJsonAsync("/api/Orders", orderRequest);
+        Check(createdOrder.StatusCode == HttpStatusCode.OK, "HTTP creates order in SQL Server");
+        var orderId = (await createdOrder.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("orderId").GetInt32();
+        var foreignRequest = new OrderDto { UserId = secondAccount.Id, PickupAddress = "Other address", TotalAmount = 20000 };
+        Check((await databaseClient.PostAsJsonAsync("/api/Orders", foreignRequest)).StatusCode == HttpStatusCode.Forbidden,
+            "Customer cannot place an order for someone else");
+        Check((await databaseClient.PutAsJsonAsync($"/api/Orders/{orderId}", foreignRequest)).StatusCode == HttpStatusCode.Forbidden,
+            "Customer cannot submit another owner on update");
+        Check((await databaseClient.PutAsJsonAsync($"/api/Orders/{orderId}?newStatus=Completed", orderRequest))
+            .StatusCode == HttpStatusCode.Forbidden && (await database.Orders.FindAsync(orderId))!.Status == "Chờ lấy hàng",
+            "Customer cannot change order status");
+        Check((await databaseClient.PutAsJsonAsync($"/api/Orders/{orderId}", orderRequest)).StatusCode == HttpStatusCode.OK,
+            "Customer can update own order without changing status");
+        databaseClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", sqlAdminToken);
+        var foreignOrderResponse = await databaseClient.PostAsJsonAsync("/api/Orders", foreignRequest);
+        Check(foreignOrderResponse.StatusCode == HttpStatusCode.OK, "Admin can create orders for other users");
+        var foreignOrderId = (await foreignOrderResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("orderId").GetInt32();
+        databaseClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", httpToken);
+        var ownOrders = await databaseClient.GetFromJsonAsync<JsonElement[]>("/api/Orders");
+        Check(ownOrders!.Any(item => item.GetProperty("id").GetInt32() == orderId)
+            && ownOrders!.All(item => item.GetProperty("userId").GetInt32() == storedAccount.Id),
+            "Customer list includes own orders and excludes other owners");
+        Check((await databaseClient.PutAsJsonAsync($"/api/Orders/{foreignOrderId}", orderRequest)).StatusCode == HttpStatusCode.Forbidden,
+            "Customer cannot update someone else's order even with own UserId in body");
+        Check((await databaseClient.DeleteAsync($"/api/Orders/{foreignOrderId}")).StatusCode == HttpStatusCode.Forbidden,
+            "Customer cannot delete someone else's order");
+        databaseClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", sqlAdminToken);
+        var allOrders = await databaseClient.GetFromJsonAsync<JsonElement[]>("/api/Orders");
+        Check(allOrders!.Any(item => item.GetProperty("id").GetInt32() == orderId)
+            && allOrders!.Any(item => item.GetProperty("id").GetInt32() == foreignOrderId),
+            "Admin list includes orders from different owners");
+        Check((await databaseClient.DeleteAsync($"/api/Orders/{foreignOrderId}")).StatusCode == HttpStatusCode.OK,
+            "Admin can delete another owner's order");
+        orderRequest.PickupAddress = "Updated audit address";
+        Check((await databaseClient.PutAsJsonAsync($"/api/Orders/{orderId}?newStatus=Completed", orderRequest))
+            .StatusCode == HttpStatusCode.OK && (await database.Orders.FindAsync(orderId))!.Status == "Completed",
+            "HTTP updates persisted order and status");
+        var optionalStatus = await databaseClient.PutAsJsonAsync($"/api/Orders/{orderId}", orderRequest);
+        Check(optionalStatus.StatusCode == HttpStatusCode.OK
+            && (await database.Orders.FindAsync(orderId))!.Status == "Completed",
+            "HTTP order update without newStatus preserves existing status");
+        Check((await databaseClient.PutAsJsonAsync($"/api/Orders/{orderId}?newStatus={new string('x', 51)}", orderRequest))
+            .StatusCode == HttpStatusCode.BadRequest, "HTTP rejects oversized order status");
+        Check((await databaseClient.GetAsync("/api/Orders")).StatusCode == HttpStatusCode.OK,
+            "HTTP lists orders from SQL Server");
+        Check((await databaseClient.PostAsJsonAsync("/api/Orders", new { userId = 0, pickupAddress = "", totalAmount = -1 }))
+            .StatusCode == HttpStatusCode.BadRequest, "HTTP rejects invalid order input");
+        databaseClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", httpToken);
+        Check((await databaseClient.DeleteAsync($"/api/Orders/{orderId}")).StatusCode == HttpStatusCode.OK
+            && (await databaseClient.DeleteAsync($"/api/Orders/{orderId}")).StatusCode == HttpStatusCode.NotFound,
+            "HTTP deletes order and returns 404 on repeat");
+        databaseClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", sqlAdminToken);
+        Check((await databaseClient.DeleteAsync($"/api/Services/{serviceId}")).StatusCode == HttpStatusCode.OK
+            && (await databaseClient.DeleteAsync($"/api/Services/{serviceId}")).StatusCode == HttpStatusCode.NotFound,
+            "HTTP deletes service and returns 404 on repeat");
         Check((await databaseService.DeleteAsync(databaseRegistration.Data!.Id)).IsSuccess,
             "SQL Server deletes temporary test account");
     }
@@ -508,6 +706,12 @@ if (args.Contains("--database"))
 }
 
 Console.WriteLine($"PASS: {checks} checks including real JWT middleware, HTTP 401/403, ownership, role escalation, token expiry/signature/issuer/audience, and user services.");
+
+sealed class AuditLogSink : Serilog.Core.ILogEventSink
+{
+    public System.Collections.Concurrent.ConcurrentQueue<Serilog.Events.LogEvent> Events { get; } = new();
+    public void Emit(Serilog.Events.LogEvent logEvent) => Events.Enqueue(logEvent);
+}
 
 sealed class StubRepository(PagedResult<User> result) : IUserRepository, IAuthRepository
 {

@@ -19,6 +19,34 @@ namespace LaundryServiceAPI.Authentication
             {
                 operation.Security = [];
             }
+            else
+            {
+                operation.Responses ??= new OpenApiResponses();
+                foreach (var (status, description) in new[]
+                {
+                    ("401", "Chưa đăng nhập, token không hợp lệ hoặc đã hết hạn."),
+                    ("403", "Bạn không có quyền thực hiện thao tác này.")
+                })
+                    operation.Responses.TryAdd(status, new OpenApiResponse
+                    {
+                        Description = description,
+                        Content = new Dictionary<string, OpenApiMediaType>
+                        {
+                            ["application/json"] = new()
+                            {
+                                Schema = new OpenApiSchema
+                                {
+                                    Type = JsonSchemaType.Object,
+                                    Properties = new Dictionary<string, IOpenApiSchema>
+                                    {
+                                        ["message"] = new OpenApiSchema { Type = JsonSchemaType.String }
+                                    }
+                                },
+                                Example = System.Text.Json.JsonSerializer.SerializeToNode(new { message = description })
+                            }
+                        }
+                    });
+            }
         }
     }
 }

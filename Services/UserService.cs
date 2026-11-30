@@ -43,7 +43,7 @@ namespace LaundryServiceAPI.Services
             {
                 Username = username,
                 CreatedAt = DateTime.UtcNow,
-                FullName = request.FullName,
+                FullName = username,
                 Email = request.Email,
                 Phone = request.Phone,
                 Role = UserRoles.Customer

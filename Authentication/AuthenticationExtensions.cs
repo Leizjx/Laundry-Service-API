@@ -33,6 +33,29 @@ namespace LaundryServiceAPI.Authentication
                 .AddJwtBearer(options =>
                 {
                     options.MapInboundClaims = false;
+                    options.Events = new JwtBearerEvents
+                    {
+                        OnChallenge = context =>
+                        {
+                            context.HandleResponse();
+                            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                            context.Response.Headers.WWWAuthenticate = "Bearer";
+                            var message = context.AuthenticateFailure is SecurityTokenExpiredException
+                                ? "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+                                : context.Request.Headers.ContainsKey("Authorization")
+                                    ? "Token không hợp lệ. Vui lòng đăng nhập lại và nhập token vào Authorize."
+                                    : "Bạn chưa đăng nhập. Vui lòng đăng nhập và nhập token vào Authorize.";
+                            return context.Response.WriteAsJsonAsync(new { message });
+                        },
+                        OnForbidden = context =>
+                        {
+                            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                            return context.Response.WriteAsJsonAsync(new
+                            {
+                                message = "Bạn không có quyền thực hiện thao tác này."
+                            });
+                        }
+                    };
                     options.TokenValidationParameters = new TokenValidationParameters
                     {
                         ValidateIssuer = true,
