@@ -1,0 +1,89 @@
+@LaundryServiceAPI_HostAddress = https://localhost:7063
+@token = PASTE_TOKEN_FROM_LOGIN
+@userId = 1
+
+# Đăng ký công khai: trả HTTP 201, luôn tạo Customer.
+# Thay userId phía trên bằng id trong kết quả đăng ký.
+POST {{LaundryServiceAPI_HostAddress}}/api/Users/register
+Content-Type: application/json
+
+{
+  "username": "nguyen.an",
+  "fullName": "Nguyen Van An",
+  "email": "an@example.com",
+  "phone": "0912345678",
+  "password": "ExamplePassword123!"
+}
+
+###
+
+# Đăng nhập bằng Username và mật khẩu.
+# Sao chép token vào biến token phía trên.
+POST {{LaundryServiceAPI_HostAddress}}/api/Users/login
+Content-Type: application/json
+
+{
+  "username": "nguyen.an",
+  "password": "ExamplePassword123!"
+}
+
+###
+
+# Admin: mặc định trang 1, 10 bản ghi, sắp xếp Username tăng dần.
+# Kết quả: { items, totalCount, pageNumber, pageSize, totalPages, hasPreviousPage, hasNextPage }
+GET {{LaundryServiceAPI_HostAddress}}/api/Users
+Authorization: Bearer {{token}}
+Accept: application/json
+
+###
+
+# Chính chủ hoặc Admin: lấy người dùng theo ID; không tồn tại trả HTTP 404.
+GET {{LaundryServiceAPI_HostAddress}}/api/Users/{{userId}}
+Authorization: Bearer {{token}}
+Accept: application/json
+
+###
+
+# Admin: tìm gần đúng theo Username/FullName/Email/Phone; lọc Role, sắp xếp ngày tạo mới nhất.
+GET {{LaundryServiceAPI_HostAddress}}/api/Users?SearchTerm=an&Role=Customer&PageNumber=1&PageSize=10&SortBy=CreatedAt&IsDescending=true
+Authorization: Bearer {{token}}
+Accept: application/json
+
+###
+
+# Admin: lọc chính xác Email và Phone; nếu truyền cả hai thì phải khớp cả hai.
+GET {{LaundryServiceAPI_HostAddress}}/api/Users?Email=an%40example.com&Phone=0912345678
+Authorization: Bearer {{token}}
+Accept: application/json
+
+###
+
+# Admin: tham số không hợp lệ trả HTTP 400, PageSize hợp lệ từ 1 đến 100.
+GET {{LaundryServiceAPI_HostAddress}}/api/Users?PageSize=101
+Authorization: Bearer {{token}}
+Accept: application/json
+
+###
+
+# Chính chủ hoặc Admin: chỉ cập nhật các trường truyền lên, giữ mật khẩu hiện tại.
+PUT {{LaundryServiceAPI_HostAddress}}/api/Users/{{userId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "username": "nguyen.an.new",
+  "fullName": "Nguyen Van An"
+}
+
+###
+
+# Chỉ Admin được đổi Role. Sau khi đổi, đăng nhập lại để lấy token có Role mới.
+PUT {{LaundryServiceAPI_HostAddress}}/api/Users/{{userId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "role": "Admin"
+}
+
+###
