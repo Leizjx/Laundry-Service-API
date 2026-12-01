@@ -11,6 +11,7 @@ namespace LaundryServiceAPI.Data
 		public DbSet<User> Users { get; set; }
 		public DbSet<ServiceItem> ServiceItems { get; set; }
 		public DbSet<Order> Orders { get; set; }
+		public DbSet<StoredFile> StoredFiles { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

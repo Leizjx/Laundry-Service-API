@@ -43,8 +43,8 @@ namespace LaundryServiceAPI.Authentication
                             var message = context.AuthenticateFailure is SecurityTokenExpiredException
                                 ? "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
                                 : context.Request.Headers.ContainsKey("Authorization")
-                                    ? "Token không hợp lệ. Vui lòng đăng nhập lại và nhập token vào Authorize."
-                                    : "Bạn chưa đăng nhập. Vui lòng đăng nhập và nhập token vào Authorize.";
+                                    ? "Tài khoản hoặc mật khẩu không hợp lệ. Vui lòng đăng nhập lại."
+                                    : "Bạn chưa đăng nhập. Vui lòng đăng nhập";
                             return context.Response.WriteAsJsonAsync(new { message });
                         },
                         OnForbidden = context =>

@@ -26,8 +26,10 @@ try
     builder.Services.AddControllers();
     builder.Services.AddScoped<IUserRepository, UserRepository>();
     builder.Services.AddScoped<IAuthRepository, AuthRepository>();
+    builder.Services.AddScoped<IFileRepository, FileRepository>();
     builder.Services.AddScoped<IUserService, UserService>();
     builder.Services.AddScoped<IAuthService, AuthService>();
+    builder.Services.AddScoped<IFileService, FileService>();
     builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
     builder.Services.AddJwtAuthentication(builder.Configuration, builder.Environment.IsDevelopment());
     builder.Services.AddEndpointsApiExplorer();
