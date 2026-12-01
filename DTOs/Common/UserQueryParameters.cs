@@ -4,11 +4,18 @@ namespace LaundryServiceAPI.DTOs.Common
 {
     public class UserQueryParameters
     {
+        private const int MaxPageSize = 50;
+        private int _pageSize = 10;
+
         [Range(1, int.MaxValue, ErrorMessage = "Số trang phải lớn hơn hoặc bằng 1.")]
         public int PageNumber { get; set; } = 1;
 
-        [Range(1, 100, ErrorMessage = "Số bản ghi mỗi trang phải từ 1 đến 100.")]
-        public int PageSize { get; set; } = 10;
+        [Range(1, MaxPageSize, ErrorMessage = "Số bản ghi mỗi trang phải từ 1 đến 50.")]
+        public int PageSize
+        {
+            get => _pageSize;
+            set => _pageSize = Math.Min(value, MaxPageSize);
+        }
 
         [StringLength(254, ErrorMessage = "Từ khóa tìm kiếm không được vượt quá 254 ký tự.")]
         public string? SearchTerm { get; set; }

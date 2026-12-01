@@ -11,10 +11,8 @@ namespace LaundryServiceAPI.Authentication
             if (context.MethodInfo.DeclaringType != typeof(UsersController)
                 || context.MethodInfo.Name != nameof(UsersController.GetAll)) return;
 
-            operation.Parameters = operation.Parameters?
-                .Where(parameter => parameter.In != ParameterLocation.Query).ToList();
             operation.Summary = "Lấy danh sách người dùng";
-            operation.Description = "Chỉ Admin. Nhấn Try it out rồi Execute để lấy trang đầu, tối đa 10 người dùng.";
+            operation.Description = "Chỉ Admin. Hỗ trợ phân trang (PageNumber, PageSize; tối đa 50), tìm kiếm (SearchTerm), lọc (Email, Phone, Role) và sắp xếp (SortBy, IsDescending).";
         }
     }
 }

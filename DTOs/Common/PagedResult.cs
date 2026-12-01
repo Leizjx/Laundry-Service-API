@@ -9,6 +9,8 @@ namespace LaundryServiceAPI.DTOs.Common
         public int TotalPages => (int)Math.Ceiling((double)TotalCount / PageSize);
         public bool HasPreviousPage => PageNumber > 1;
         public bool HasNextPage => PageNumber < TotalPages;
+        public bool HasPrevious => HasPreviousPage;
+        public bool HasNext => HasNextPage;
 
         public PagedResult(IReadOnlyList<T> items, int totalCount, int pageNumber, int pageSize)
         {

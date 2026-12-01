@@ -43,7 +43,8 @@ Check(Valid(new()), "Defaults must be valid");
 Check(!Valid(new() { PageNumber = 0 }), "Reject page zero");
 Check(!Valid(new() { PageNumber = -1 }), "Reject negative page");
 Check(!Valid(new() { PageSize = 0 }), "Reject zero page size");
-Check(!Valid(new() { PageSize = 101 }), "Reject page size above limit");
+Check(Valid(new() { PageSize = 101 }) && new UserQueryParameters { PageSize = 101 }.PageSize == 50,
+    "Clamp page size above limit to 50");
 Check(!Valid(new() { SortBy = "PasswordHash" }), "Reject unsupported sort field");
 Check(!Valid(new() { Phone = "abc" }), "Reject invalid phone filter");
 Check(!Valid(new() { SearchTerm = new string('a', 255) }), "Reject oversized search term");
@@ -97,6 +98,7 @@ var user = new User { Id = 1, Username = "nguyen.an", FullName = "Nguyen Van An"
 var result = new PagedResult<User>(new[] { user }, 21, 2, 10);
 Check(result.TotalPages == 3 && result.HasNextPage && result.HasPreviousPage,
     "Calculate pagination metadata");
+Check(result.HasNext && result.HasPrevious, "Expose attached pagination metadata names");
 var empty = new PagedResult<User>(Array.Empty<User>(), 0, 1, 10);
 Check(empty.TotalPages == 0 && !empty.HasNextPage && !empty.HasPreviousPage,
     "Empty result pagination metadata");
