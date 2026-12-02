@@ -24,6 +24,15 @@ try
         options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 
     builder.Services.AddControllers();
+    const string frontendCorsPolicy = "Frontend";
+    var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+    builder.Services.AddCors(options => options.AddPolicy(frontendCorsPolicy, policy =>
+    {
+        if (allowedOrigins.Length > 0)
+        {
+            policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod();
+        }
+    }));
     builder.Services.AddScoped<IUserRepository, UserRepository>();
     builder.Services.AddScoped<IAuthRepository, AuthRepository>();
     builder.Services.AddScoped<IFileRepository, FileRepository>();
@@ -61,6 +70,8 @@ try
     app.UseSwagger();
     app.UseSwaggerUI();
 
+    app.UseRouting();
+    app.UseCors(frontendCorsPolicy);
     app.UseAuthentication();
     app.UseAuthorization();
     app.MapControllers();
